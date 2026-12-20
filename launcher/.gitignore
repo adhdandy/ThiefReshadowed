@@ -1,0 +1,5 @@
+/target/
+/gen/
+# The Google client of cloud saves (google_client.py).
+/google_client.enc
+client_secret*.json

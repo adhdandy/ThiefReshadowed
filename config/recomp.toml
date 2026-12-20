@@ -1,0 +1,740 @@
+# ThiefReshadowed recompiler configuration.
+#
+# This file is the place to patch the game: changes here are applied when the
+# C code is generated, so they survive regeneration and are easy to review.
+#
+#   [[patch]]     replaces one guest instruction with C code. The code runs
+#                 with `c` (guest CPU context) in scope; execution continues
+#                 at the next instruction.
+#   [[override]]  replaces a whole guest function with a C/C++ function
+#                 `void name(Ctx* c)` implemented under src/game/.
+#   noreturn      functions that never return (stops decoding after calls).
+
+[binary]
+# T3Main.exe, Steam/GOG retail 1.1, linked 2004-06-10.
+timestamp = 0x40C8A4DA
+
+# Must stay above the first [[table]] (TOML would otherwise attach it to it).
+noreturn = []
+
+# --- Launcher bypass -------------------------------------------------------
+# WinMain (0x10905060) asks a global object at 0x10F19170 whether the game was
+# started by T3.EXE (T3.EXE creates a named event first; a static constructor
+# at 0x10901000 records whether it already existed). If not, the game
+# ShellExecutes T3.EXE and exits. Make the check always succeed:
+[[patch]]
+address = 0x10905089      # call 0x10D56D30 (returns the "started by T3.EXE" flag)
+code = "SETLO8(c->eax, 1); /* launcher bypass: always 'started by T3.EXE' */"
+
+# After the check, WinMain waits up to 5 s (Sleep(125) loop) for T3.EXE's
+# T3MAIN.EXE handshake object (0x10F19180, via 0x10905F40) and quits if it
+# never appears. Skip the wait: treat the handshake as completed.
+[[patch]]
+address = 0x10905160      # call 0x10905F40
+code = "SETLO8(c->eax, 1); /* launcher bypass: handshake ok */"
+
+# Front-end pointer. The menus hit-test against the game's own cursor position,
+# built as `pos += mouse delta * speed` from DirectInput, while the pointer on
+# screen is the Windows cursor (Direct3D hardware cursor), moved by Windows
+# with its own speed and acceleration. Only exclusive fullscreen at the
+# game's original resolutions kept the two close; at other resolutions and in
+# a window the buttons react away from the arrow. Both axis updates go to the
+# host, which keeps the two positions in sync (src/hle/user32.cpp).
+[[patch]]
+address = 0x10AAEBDB      # add [ecx+0x814], eax   (cursor Y += delta)
+code = "t3r_menu_cursor_axis(c, c->ecx + 0x814u, c->eax, 1);"
+
+[[patch]]
+address = 0x10AAEBFB      # add [ecx+0x818], eax   (cursor X += delta)
+code = "t3r_menu_cursor_axis(c, c->ecx + 0x818u, c->eax, 0);"
+
+# Startup movies (Eidos, Ion Storm, copyright, NVIDIA, EAX). The game reads
+# [PCStartup] ShowIntroMovies from DEFAULT.INI here and skips the whole
+# sequence when it is False. They are always skipped (straight to the main
+# menu): replaces `test al, al` on GetBool's result with "found", and the
+# value from the host (false) in the bool the next instructions read.
+[[patch]]
+address = 0x10A50C65      # test al, al   (after GetBool(PCStartup, ShowIntroMovies))
+code = "{ int show = t3r_show_intro_movies((uint8_t)c->eax, R8(c->esp + 3u)); W8(c->esp + 3u, (uint8_t)show); SETLO8(c->eax, 1); fop = F_LOGIC8; fa = 1; fb = 1; fr = 1; }"
+
+# --- Field of view, first and third person (src/hle/camera.cpp) -----------
+# The camera's tick stores the FOV (85 degrees or a zoom's) at +0x44.
+[[patch]]
+address = 0x10AC2E38      # pop edi   (edi = dt; st0 = the FOV; [esp+0xC] = the one without zoom)
+code = "ST(0) = t3r_camera_fov(c->esi, ST(0), RF32(c->esp + 0xCu), c->edi); c->edi = POP32();"
+[[patch]]
+address = 0x10AC1512      # mov eax, [ecx+0x44]   (a zoom starts)
+code = "c->eax = t3r_camera_game_fov(c->ecx);"
+[[patch]]
+address = 0x10AC2D6D      # mov eax, [0x10F35DEC]   (a scripted camera: no FOV this tick)
+code = "t3r_camera_scripted(c->esi); c->eax = R32(0x10F35DECu);"
+
+# --- Options screen: the A/V page and t3r.ini [Graphics] ------------------
+# src/hle/options.cpp. The page's rows are records {option, min, max, kind}
+# read and written through the game's options object (0x10F31B28). The host
+# keeps Display Mode (new option 21), Resolution (11, the monitor's modes),
+# VSync (9), Frame Limit (new option 22) and the fields of view (new, 26 and
+# 27), in t3r.ini; MultiSampling (15)
+# is temporal anti-aliasing's switch (the renderer has no multisampling).
+[[patch]]
+address = 0x10B72816      # mov eax, [edi]   (A/V page: all records built)
+code = "t3r_options_rows(c->edi); c->eax = R32(c->edi);"
+[[patch]]
+address = 0x10B73ACD      # mov eax, [esi+0x19c]   (page shown: values read)
+code = "t3r_options_shown(); c->eax = R32(c->esi + 0x19Cu);"
+[[patch]]
+address = 0x10AB5AB4      # mov eax, [ecx+eax*4+4]   (Options::Get)
+code = "c->eax = t3r_option_get(c->ecx, c->eax);"
+[[patch]]
+address = 0x10AB5BC0      # push ebx   (Options::Set(option, value) entry)
+code = "if (t3r_option_set(c->ecx, R32(c->esp + 4u), R32(c->esp + 8u))) { c->esp += 12u; return; } c->esp -= 4u; W32(c->esp, c->ebx);"
+[[patch]]
+address = 0x10AB6320      # push -1   (Options::Default(option) entry)
+code = "{ uint32_t v = 0; if (t3r_option_default(R32(c->esp + 4u), &v)) { c->eax = v; c->esp += 8u; return; } } c->esp -= 4u; W32(c->esp, 0xFFFFFFFFu);"
+[[patch]]
+address = 0x10AB5AC0      # mov eax, [ecx+0x30]   (Options::GetResolution(&w, &h) entry)
+code = "t3r_option_resolution(R32(c->esp + 4u), R32(c->esp + 8u)); c->esp += 12u; return;"
+# A row's label: the option's key names its string ("T_OptionsScreen" + key);
+# the new rows' text is the host's.
+[[patch]]
+address = 0x10B72E08      # mov ecx, [eax*4+0x10E6ED70]
+code = "c->ecx = t3r_option_name(c->eax);"
+[[patch]]
+address = 0x10B72E5E      # mov edx, [esi+0x10]   (after the string lookup; text at [esp+0x18])
+code = "t3r_option_label(R32(c->esi + 0x10u), c->esp + 0x18u); c->edx = R32(c->esi + 0x10u);"
+# Back: the host's rows are written to t3r.ini, and a change to them resets
+# the device as a change to the game's video rows does.
+[[patch]]
+address = 0x10B71600      # push ecx   (A/V page closed)
+code = "t3r_options_commit(); c->esp -= 4u; W32(c->esp, c->ecx);"
+[[patch]]
+address = 0x10B7167B      # mov al, [esp+0x13]   (whether to reset the device)
+code = "SETLO8(c->eax, R8(c->esp + 0x13u) | t3r_options_reset_wanted());"
+# The reset (0x10AB61A0) picks the nearest of its five sizes the adapter lists
+# and gives it to the viewport, which sets the display mode in fullscreen.
+# The viewport gets the host's size instead.
+[[patch]]
+address = 0x10AB624E      # test edi, edi   (the size search)
+code = "c->ecx = R32(c->esp + 0x1Cu); W32(c->ebp + 0x40DCu, c->ecx); goto L10AB62D4;"
+[[patch]]
+address = 0x10AB62F0      # mov eax, [edi*4+0x10E6EDD8]   (height)
+code = "c->eax = t3r_options_target(1);"
+[[patch]]
+address = 0x10AB62FA      # mov eax, [edi*4+0x10E6EDC4]   (width)
+code = "c->eax = t3r_options_target(0);"
+
+# --- Menus: the layout's changes and the pause screen's Options tab --------
+# src/hle/menus.cpp. Every T3UI.ini lookup asks the host first (the config
+# cache's find, thiscall: section&, key&, file, out&; 4 arguments).
+[[patch]]
+address = 0x109103D0      # push -1   (config find entry)
+code = "if (t3r_ui_config(c->esp)) { SETLO8(c->eax, 1); c->esp += 20u; return; } c->esp -= 4u; W32(c->esp, 0xFFFFFFFFu);"
+# The pause screen (T3PauseWindow) gets a seventh tab, Options, with the
+# options pane: made once the game's six are (with the layout file and
+# section the screen was given, edi and ebp here; only for PauseWindow), counted and paired with them, and enabled
+# as the screen opens.
+[[patch]]
+address = 0x10B747C6      # mov esi, ecx   (pause screen: building its tabs)
+code = "t3r_pause_file(c->ecx, c->edi, c->ebp); c->esi = c->ecx;"
+[[patch]]
+address = 0x10B752A2      # mov eax, [esi]   (pause screen: tabs built, before pairing)
+code = "t3r_pause_build(c->esi); c->eax = R32(c->esi);"
+[[patch]]
+address = 0x10B75511      # cmp eax, ebx   (pairs: the count from the vtable, 6)
+code = "c->eax += (uint32_t)t3r_pause_extra(c->esi); { uint32_t a = c->eax, b = c->ebx; fop = F_SUB32; fa = a; fb = b; fr = a - b; }"
+[[patch]]
+address = 0x10B7558B      # mov esi, [esp+0x2C]   (pairs: the six written at edi)
+code = "t3r_pause_pairs(c->esi, c->edi); c->esi = R32(c->esp + 0x2Cu);"
+[[patch]]
+address = 0x10B745A0      # push ecx   (tab states as the screen opens)
+code = "t3r_pause_states(c->ecx); c->esp -= 4u; W32(c->esp, c->ecx);"
+# The save screen (the class of T3SaveWindow and T3LoadWindow) gets a Cloud
+# Saves button where the host keeps cloud saves, handled wherever the game
+# handles its Restart button (this+0x1B0).
+[[patch]]
+address = 0x10B43985      # mov edi, [esp+0x30]   (init: Restart made; arguments: section, file)
+code = "t3r_save_build(c->esi, R32(c->esp + 0x30u), R32(c->esp + 0x34u)); c->edi = R32(c->esp + 0x30u);"
+[[patch]]
+address = 0x10B42F70      # push esi   (show: state)
+code = "t3r_save_show(c->ecx, R32(c->esp + 4u)); c->esp -= 4u; W32(c->esp, c->esi);"
+[[patch]]
+address = 0x10B431AA      # mov eax, [esi+0x1B0]   (its buttons let go of)
+code = "t3r_save_reset(c->esi); c->eax = R32(c->esi + 0x1B0u);"
+[[patch]]
+address = 0x10B43128      # mov ecx, [esi+0x1B0]   (chosen: is edi Restart?)
+code = "c->ecx = t3r_save_button(c->esi, c->edi);"
+[[patch]]
+address = 0x10B459A0      # mov ecx, [esi+0x1B0]   (each frame: Restart pressed?)
+code = "t3r_save_update(c->esi); c->ecx = R32(c->esi + 0x1B0u);"
+# The brightness popup (AVOptionsWindow) gets the HDR rows and shows its rows
+# together, without a scrollbar: its records (this+0x188) are Brightness and
+# the HDR rows, and its row windows CalibrationLabel/Slider0..3 (rows past the
+# first are layout copies). Labels as on the A/V page.
+[[patch]]
+address = 0x10B65800      # push -1   (popup init entry: file, section)
+code = "t3r_popup_begin(c->ecx, R32(c->esp + 8u)); c->esp -= 4u; W32(c->esp, 0xFFFFFFFFu);"
+[[patch]]
+address = 0x10B658BB      # mov eax, [ebx]   (Brightness record pushed)
+code = "t3r_popup_records(c->esi, c->ebx); c->eax = R32(c->ebx);"
+[[patch]]
+address = 0x10B658F8      # mov eax, [esp+0x18]   (rows shown: the game's 1)
+code = "W32(c->esp + 0x18u, t3r_popup_rows(c->esi, R32(c->ebx))); c->eax = R32(c->esp + 0x18u);"
+[[patch]]
+address = 0x10B65996      # cmp eax, 1   (a scrollbar only past the rows shown)
+code = "{ uint32_t a = c->eax, b = t3r_popup_rows(c->esi, c->eax); fop = F_SUB32; fa = a; fb = b; fr = a - b; }"
+[[patch]]
+address = 0x10B65A73      # dec ebx   (the scrollbar's range)
+code = "c->ebx -= t3r_popup_rows(c->esi, c->ebx);"
+[[patch]]
+address = 0x10B64E18      # mov ecx, [eax*4+0x10E6ED70]   (popup row: the option's key)
+code = "c->ecx = t3r_option_name(c->eax);"
+[[patch]]
+address = 0x10B64EF7      # mov ecx, [esi+8]   (popup row: label text at [esp+0xC])
+code = "t3r_popup_label(R32(c->esi + 0xCu), c->esp + 0xCu); c->ecx = R32(c->esi + 8u);"
+
+# Example override (disabled):
+# [[override]]
+# address = 0x10XXXXXX
+# function = "ovr_my_function"   # void ovr_my_function(Ctx* c) in src/game/
+
+
+# --- Debugging -----------------------------------------------------------------
+# trace: functions whose every basic block logs its address and registers to
+# t3r.log (first entries only). Leave empty for release builds.
+[debug]
+trace = []
+
+# Mod resource overrides (Sneaky Upgrade's "IBT overrides"). A resource block
+# file (.ibt) carries the textures, skeletal meshes and animations of a map.
+# Once its directory has been read and its MD5 checked, the host renames the
+# entries of those that a mod supplies as loose files (.dds, .pro, .pan), so
+# the engine does not find them in the block and loads them by name from their
+# DynamicallyLoaded folder (where the mod folders are overlaid) instead.
+[[patch]]
+address = 0x10D54855      # mov edx, [ebp+0x120]   (directory verified)
+code = "t3r_ibt_directory(R32(c->ebp + 0x120u), c->ebp + 5u); c->edx = R32(c->ebp + 0x120u);"
+
+# Level travel. The original loads every level by having Ion Launcher start a
+# new T3Main.exe with the travel URL: appRequestExit(1) jumps to the relaunch
+# code. Instead, record the travel and have the engine quit; the host then
+# starts the game again in-process with the URL (src/hle/hooks.cpp).
+[[patch]]
+address = 0x10AEA97E      # jmp 0x10906D80   (appRequestExit: relaunch)
+code = "t3r_travel_request(); goto L10AEA983;"
+# The main menu's Load Game (0x10B43571) asks for a plain exit instead,
+# appRequestExit(0), with the URL set: WinMain's teardown would relaunch.
+[[patch]]
+address = 0x10AEA983      # push 0   (appRequestExit: PostQuitMessage(0))
+code = "if (R8(0x10F34AD8u)) t3r_travel_request(); PUSH32(0u);"
+[[patch]]
+address = 0x1098A410      # sub esp, 0x14   (UGameEngine::Tick entry)
+code = "t3r_travel_tick(c); c->esp -= 0x14u;"
+# After that call, the original never comes back (the process is replaced), so
+# the code that follows never ran and hangs. Leave through the function's own
+# exit path instead: it destroys the remaining locals and clears the travel
+# request (0x10A36CB0), so Tick returns normally and the engine quits. Join it
+# past the destruction of [esp+0x94]: that local belongs to the in-place load,
+# and this branch never built it (destroying what the stack held there crashed
+# a new game).
+[[patch]]
+address = 0x109880B2      # mov ebx, [esp+0x20]   (after appRequestExit(1) returned)
+code = "goto L109883F9;"
+
+# Resource manager: resources are cached by name, one map per resource type,
+# each entry {name, count, handle}. Release(handle) looks the handle's name up
+# in its type's map, counts the entry down and, at 0, frees the handle it was
+# given and drops the entry. Some names are cached for one handle and
+# released through another (Inn's inncorner1a1: the entry holds F9CC0EE8,
+# FE0B06C0 is released), which frees a handle a second entry still uses and
+# counts down an entry that is not the caller's; the next lookup of the name
+# then returns the freed handle. Shared handles are also released more often
+# than they were counted (three of Inn's StaticMeshes). The original never
+# destroyed a level, so none of this ran. Only act on an entry that holds the
+# released handle, and ignore releases of handles already freed.
+[[patch]]
+address = 0x10DB6B26      # push -1 (Release entry; [esp+4] = handle)
+code = "if (t3r_resource_dead(R32(c->esp + 4u))) { c->esp += 8u; return; } PUSH32(0xFFFFFFFFu);"
+[[patch]]
+address = 0x10DB6B88      # test esi, esi (entry found for the handle's name?)
+code = "if (c->esi && R32(c->esi + 8u) != c->ebx) c->esi = 0u; fop = F_LOGIC32; fa = c->esi; fb = c->esi; fr = c->esi;"
+[[patch]]
+address = 0x10DB6B96      # call [eax+0x48] (free the handle once its entry's count reaches 0)
+code = "{ const uint32_t h = R32(c->esp); const uint32_t t = R32(c->eax + 0x48u); PUSH32(0x10DB6B99u); t3r_call(c, t); t3r_resource_freed(h); }"
+# A new resource can be allocated at a freed handle's address; it is live
+# again once the manager caches it under its name.
+[[patch]]
+address = 0x10DB5E40      # mov eax, [esp+4] (cache entry ctor: name, handle)
+code = "c->eax = R32(c->esp + 4u); t3r_resource_created(R32(c->esp + 8u));"
+
+# The blood-effects manager reacts to an actor's bleeding state changing.
+# While a level is torn down the change arrives with no new value, and there
+# is no player; nothing needs doing then.
+[[patch]]
+address = 0x10C0D1EE      # mov ebp, [ebp]  (ebp = pointer to the new value)
+code = "if (!c->ebp) goto L10C0D6C4; c->ebp = R32(c->ebp);"
+[[patch]]
+address = 0x10C0D20E      # mov edx, [0x10F35DEC]  (then [edx+8] = player)
+code = "c->edx = R32(0x10F35DECu); if (!R32(c->edx + 8u)) goto L10C0D6C4;"
+[[patch]]
+address = 0x10C0D23E      # mov ecx, [0x10F35DEC]  (then [ecx+8] = player)
+code = "c->ecx = R32(0x10F35DECu); if (!R32(c->ecx + 8u)) goto L10C0D6C4;"
+
+# Vertex pool sizes, just before the pools are created (descriptors
+# {size, flags, name} x5 at esp+0x54). Thief 3 Gold's maps need three times
+# the stock sizes (Sneaky Upgrade's VertexPoolFactor=3); the stock maps fit
+# either way, so the larger pools are always used.
+[[patch]]
+address = 0x10918683      # push 0x10F2C744 (args for the pool manager)
+code = "for (uint32_t i = 0; i < 5u; ++i) { const uint32_t a = c->esp + 0x54u + i * 0xCu; if (R32(a) > 1u) W32(a, R32(a) * 3u); } PUSH32(0x10F2C744u);"
+
+# Static mesh draw (0x10972D30): a mesh without a material list is skipped
+# (0x10972DBD), but a list that yields no material (vt+0x78 returning null,
+# as the placeholder list class always does) was dereferenced. Skip it too.
+[[patch]]
+address = 0x10972DC9      # mov edx, [eax]
+code = "if (!c->eax) { t3r_static_mesh_no_material(c->esi); goto L1097376C; } c->edx = R32(c->eax);"
+
+# Text that does not fit its box is shortened in a loop (0x10A2A5C0): while
+# layout reports overflow, the string becomes Left(count / 2) + "...", count
+# being its length with the terminator. From count 8 down this no longer
+# shortens it ("Leav..." -> "Leav" + "..."), so a box too narrow for that
+# loops forever and the game hangs. Take the loop's own way out instead
+# (0x10A2A75E: the text becomes empty and is not drawn).
+[[patch]]
+address = 0x10A2A681      # mov edi, [esi-4]
+code = "c->edi = R32(c->esi - 4u); if (c->edi <= 8u) goto L10A2A75E;"
+
+# Level travel restarts the game in-process: once WinMain has shut the engine
+# down, the CRT entry returns to the host instead of calling exit, and the
+# host reloads the image's data and runs the entry again (RunGuestEntry).
+[[patch]]
+address = 0x10D1F933      # mov edi, eax   (CRT entry, WinMain returned)
+code = "if (t3r_restart_begin()) return; c->edi = c->eax;"
+
+# The shipped game never runs the full engine shutdown ([Engine.Engine]
+# QuickShutdown): it ends the process, after its exit callbacks. A restart
+# does the same up to there and goes back to the host, which drops what the
+# process would have (RunGuestEntry). The full shutdown destroys thousands of
+# objects in an order nobody tested and crashed in many places.
+[[patch]]
+address = 0x10AF570A      # call 0x10906D80   (appExit: the quick shutdown)
+code = "PUSH32(0x10AF570Fu); f10906D80(c); if (t3r_restart_pending()) goto L10AF5719;"
+[[patch]]
+address = 0x10906D9C      # call 0x10901D60   (callbacks done: teardown, then TerminateProcess)
+code = "if (t3r_restart_pending()) { c->esp += 4u; return; } PUSH32(0x10906DA1u); f10901D60(c);"
+[[patch]]
+address = 0x1090526C      # call 0x10901D60   (WinMain's final teardown)
+code = "if (!t3r_restart_pending()) { PUSH32(0x10905271u); f10901D60(c); }"
+
+# Scene::Render (0x10926F20; ebx = its options, esi = the scene), around the
+# phases that draw the 3D scene and before its bloom: temporal anti-aliasing
+# (src/hle/d3d8.cpp).
+[[patch]]
+address = 0x10927119      # mov eax, [0x10F2C8B8]   (before the phases)
+code = "t3r_scene_begin(c->esi, c->ebx); c->eax = R32(0x10F2C8B8u);"
+[[patch]]
+address = 0x1092721C      # mov eax, [0x10F2C8B8]   (after the translucent phase)
+code = "t3r_scene_end(c->ebx); c->eax = R32(0x10F2C8B8u);"
+
+# The light pass (0x10930070; esi = the light): its shadow volumes and lit
+# geometry are limited to the box the light reaches (src/hle/d3d8.cpp,
+# Tracker::BeginShadowLight).
+[[patch]]
+address = 0x109300E1      # mov ecx, esi   (before the volumes' 0x1094D020)
+code = "t3r_shadow_light_begin(c->esi); c->ecx = c->esi;"
+[[patch]]
+address = 0x109300F4      # mov eax, [edi+0x74]   (after the lit geometry; also without)
+code = "t3r_shadow_light_end(); c->eax = R32(c->edi + 0x74u);"
+
+# The scene keeps its full size while the camera turns. The engine's "dynamic
+# viewport" (0x109189C0) draws the scene at DynVPScale (60%) of the size and
+# scales it up whenever the camera turns faster than DynVPMinRotationRate
+# (30 degrees a second), to save fill rate on 2004 hardware. Always take the
+# path of a camera that turns slowly.
+[[patch]]
+address = 0x10918C2F      # jp 0x10918C3D   (turning fast: the reduced viewport)
+code = "goto L10918C31;"
+
+# The engine's frame end (0x10C83760), just before EndScene: the
+# performance overlay (src/render/overlay.cpp), then the load it replaces.
+[[patch]]
+address = 0x10C8378D      # mov eax, [esi+0x468C]   (the device, for EndScene)
+code = "t3r_overlay_frame_end(c); c->eax = R32(c->esi + 0x468Cu);"
+
+# Level loading.
+# D3DXLoadSurfaceFromSurface (linked into T3Main.exe) copies each mip of the
+# rebuilt normal maps into DXT textures with an x87 compressor; recompiled,
+# that was half of a level load. Plain same-size ARGB -> DXT copies are
+# compressed natively instead (src/hle/hooks.cpp).
+[[patch]]
+address = 0x10D6B575      # push ebp  (D3DXLoadSurfaceFromSurface entry)
+code = "if (t3r_fast_load_surface(c)) return; PUSH32(c->ebp);"
+# _ftol2 (MSVC's float -> int64 conversion, behind every (int) cast of a
+# float): an x87 store-and-adjust sequence, called for every channel of every
+# texel while the normal maps are rebuilt. Native: truncate ST(0), pop.
+[[override]]
+address = 0x10D20E3C
+function = "t3r_ovr_ftol2"
+
+# Renderer (milestone 2 of docs/RENDERER_REWRITE.md): the functions that call
+# the Direct3D device, native over render:: (src/render/flesh). Names and
+# layouts are in docs/RENDERER_MAP.md.
+# RenderState, the state cache object ([0x10F31BE0]).
+[[override]]
+address = 0x109373D0
+function = "t3r_ovr_rs_set_vertex_shader"
+[[override]]
+address = 0x10937400
+function = "t3r_ovr_rs_set_pixel_shader"
+[[override]]
+address = 0x10936B20
+function = "t3r_ovr_rs_set_indices"
+[[override]]
+address = 0x10936AC0
+function = "t3r_ovr_rs_set_stream"
+[[override]]
+address = 0x10937140
+function = "t3r_ovr_rs_set_vs_constant"
+[[override]]
+address = 0x10937280
+function = "t3r_ovr_rs_set_ps_constant"
+[[override]]
+address = 0x10937310
+function = "t3r_ovr_rs_set_ps_constant_scalar"
+[[override]]
+address = 0x10936B70
+function = "t3r_ovr_rs_set_texture_factor"
+[[override]]
+address = 0x10936890
+function = "t3r_ovr_rs_clear"
+# An object's world matrix: WORLD transform and vertex shader constants (the
+# most called Direct3D site, 3,300 calls a frame).
+[[override]]
+address = 0x10919190
+function = "t3r_ovr_set_object_transform"
+# The geometry draws and their z-fail shadow volumes (src/render/flesh/draw.cpp).
+[[override]]
+address = 0x109428A0
+function = "t3r_ovr_bsp_draw"
+[[override]]
+address = 0x10954B20
+function = "t3r_ovr_mesh_draw"
+[[override]]
+address = 0x1094EAF0
+function = "t3r_ovr_blendmesh_draw"
+[[override]]
+address = 0x10942A30
+function = "t3r_ovr_bsp_shadow"
+[[override]]
+address = 0x10DCA8B0
+function = "t3r_ovr_mesh_shadow"
+[[override]]
+address = 0x1094EC90
+function = "t3r_ovr_blendmesh_shadow"
+# The characters' shadow mesh (src/render/flesh/shadows.cpp).
+[[override]]
+address = 0x109B2D80
+function = "t3r_ovr_character_shadow_mesh"
+# Texture stages: RenderState's stage resets and filters, and the material
+# channel's sampling and binding (src/render/flesh/textures.cpp).
+[[override]]
+address = 0x10936BF0
+function = "t3r_ovr_rs_reset_stage"
+[[override]]
+address = 0x10936CF0
+function = "t3r_ovr_rs_reset_stages"
+[[override]]
+address = 0x10937010
+function = "t3r_ovr_rs_reset_stages_lod_bias"
+[[override]]
+address = 0x10936EB0
+function = "t3r_ovr_rs_set_stage_filter"
+[[override]]
+address = 0x10955B20
+function = "t3r_ovr_channel_set_sampling"
+[[override]]
+address = 0x10955C80
+function = "t3r_ovr_channel_bind"
+[[override]]
+address = 0x10955DB0
+function = "t3r_ovr_channel_bind_to"
+# Pass presets: the fixed render-state sets passes start from, and the 2D
+# preset (src/render/flesh/presets.cpp).
+[[override]]
+address = 0x10938230
+function = "t3r_ovr_preset_opaque"
+[[override]]
+address = 0x10938330
+function = "t3r_ovr_preset_additive"
+[[override]]
+address = 0x10938430
+function = "t3r_ovr_preset_zequal"
+[[override]]
+address = 0x10938520
+function = "t3r_ovr_preset_defaults"
+[[override]]
+address = 0x10938690
+function = "t3r_ovr_preset_zequal_specular"
+[[override]]
+address = 0x109387C0
+function = "t3r_ovr_preset_vertex_colour"
+[[override]]
+address = 0x109388C0
+function = "t3r_ovr_preset_dest_alpha"
+[[override]]
+address = 0x109389B0
+function = "t3r_ovr_preset_no_zwrite"
+[[override]]
+address = 0x10938A50
+function = "t3r_ovr_preset_alpha_blend"
+[[override]]
+address = 0x10938B30
+function = "t3r_ovr_preset_2d"
+[[override]]
+address = 0x10938F10
+function = "t3r_ovr_preset_select"
+[[override]]
+address = 0x10938FE0
+function = "t3r_ovr_preset_select_after_z"
+# The material's per-pass set-up (src/render/flesh/material.cpp).
+[[override]]
+address = 0x109569F0
+function = "t3r_ovr_material_setup_pass"
+[[override]]
+address = 0x109568F0
+function = "t3r_ovr_material_bind_textures"
+[[override]]
+address = 0x10956850
+function = "t3r_ovr_material_bind_glow"
+[[override]]
+address = 0x10956880
+function = "t3r_ovr_material_bind_detail"
+# Starting a view, and the state cache's invalidation
+# (src/render/flesh/view.cpp).
+[[override]]
+address = 0x109377D0
+function = "t3r_ovr_rs_begin_view"
+[[override]]
+address = 0x10937C70
+function = "t3r_ovr_rs_begin_plain_view"
+[[override]]
+address = 0x10936A60
+function = "t3r_ovr_rs_invalidate"
+[[override]]
+address = 0x1091EF90
+function = "t3r_ovr_rs_unbind_textures"
+# Rendering.
+# The renderer's box-against-planes culling test (frustum and portals), a
+# sixth of a frame through the x87 emulation: native (src/core/culling.cpp).
+[[override]]
+address = 0x1091F4C0
+function = "t3r_ovr_box_vs_planes"
+# Polygon clipping against the same plane sets: the arithmetic through the
+# x87 emulation plus a locked TArray resize for every vertex, a tenth of a
+# frame. Native, writing the output array once (src/core/culling.cpp).
+[[override]]
+address = 0x1092EAF0
+function = "t3r_ovr_clip_polygon"
+# Which leaves of a plane tree a sphere touches, recursing (about 7% of a
+# frame recompiled): native (src/core/culling.cpp).
+[[override]]
+address = 0x10946D90
+function = "t3r_ovr_sphere_leaves"
+# "Is there a default.ini in this folder?" (the engine's System-folder test),
+# asked some 25,000 times per level load: answered once per folder
+# (src/hle/mods.cpp).
+[[override]]
+address = 0x10906DC0
+function = "t3r_ovr_has_default_ini"
+# After the textures load, every normal map is unpacked to vectors and packed
+# again, texel by texel (0x10929030; some 20 million texels a level, a
+# quarter of the load). Done natively with per-channel tables
+# (src/hle/hooks.cpp). The loop's locals: source pitch / bits at
+# [esp+0x30] / [esp+0x34], destination at [esp+0x38] / [esp+0x3C]; width edi,
+# height ebx; it leaves its column counter at [esp+0x1C].
+[[patch]]
+address = 0x1092911E      # xor eax, eax  (texel loop starts)
+code = "t3r_rebuild_normals(R32(c->esp + 0x34u), (int32_t)R32(c->esp + 0x30u), R32(c->esp + 0x3Cu), (int32_t)R32(c->esp + 0x38u), c->edi, c->ebx); W32(c->esp + 0x1Cu, c->edi); goto L10929221;"
+# The loading screen's progress redraw (Clear, draw, Present) runs whenever
+# the progress moves; at most four a second (src/hle/hooks.cpp).
+[[patch]]
+address = 0x109E1F3C      # mov eax, [0x10F35B0C]  (device; redraw follows)
+code = "if (!t3r_loading_redraw_due()) goto L109E1F87; c->eax = R32(0x10F35B0Cu);"
+
+# --- Frame rates above 60 fps ------------------------------------------------
+# Physics controllers (the player's and the AIs'; update at 0x10B86D00) bank
+# the frame time in [esi+0xC4] and run substeps of `step` = GetTimestep(dt)
+# (vtable +0x54: min(1/60, dt) for the player, min(1/30 or 1/15, dt) or a
+# fixed 0.2 / 0.5 s for AIs) while the bank holds at least a fixed 1/60 s.
+# Every frame, stepped or not, the movement the frame asked for (animation
+# root motion at [esi+0x14], extra velocity at [esi+0x2C]) is then cleared.
+# Above 60 fps the bank is often under 1/60, so those frames lose their
+# movement (at 72 fps every other one): animation-driven moves (ladders,
+# mantling, flattening against a wall, stepping up to a lock) fall short and
+# fail. Compare with the step itself when it is shorter than 1/60 (it is then
+# dt, so every frame steps once with its own dt). At 60 fps and below, and
+# for AIs on longer fixed steps, nothing changes.
+[[patch]]
+address = 0x10B8719F      # fcomp dword [0x10E67900]   (bank >= 1/60: any substep?)
+code = "{ float t = RF32(0x10E67900u); const float s = RF32(c->esp + 0x1Cu); if (s > 0.0f && s < t) t = s; FCOM(ST(0), (double)t); FPOP(); }"
+[[patch]]
+address = 0x10B8730C      # fcomp dword [0x10E67900]   (bank >= 1/60: another substep?)
+code = "{ float t = RF32(0x10E67900u); const float s = RF32(c->esp + 0x1Cu); if (s > 0.0f && s < t) t = s; FCOM(ST(0), (double)t); FPOP(); }"
+
+# The game clock (0x10D3EB80; frame end 0x10D3EDF0) does not advance on a
+# frame shorter than its minimum delta: it banks the time, gives the game a
+# delta of 0, and the next frame gets both. The minimum was 0.01 s, so above
+# 100 fps every other frame repeated the last one (at 144 Hz the game moved
+# at 72 Hz, unevenly). 0.004 s lets it advance every frame up to 250 fps;
+# past that it banks as before.
+[[patch]]
+address = 0x10D3EB9E      # mov dword [esi+4], 0x3C23D70A   (minimum delta 0.01)
+code = "W32(c->esi + 4u, 0x3B83126Fu); /* 0.004f */"
+
+# The sound system's cap on sounds at once ([Cadence] MaxPlayingSounds in
+# DEFAULT.INI, 32, read into [esi+0xFC] just before here; with the key
+# missing the game itself uses -1). Past the cap it silences the quietest,
+# and two equally quiet ones then swap every frame, each started and stopped
+# at once, cutting in and out. Lifted: 1024, far past what a level plays.
+[[patch]]
+address = 0x10C47A95      # push ebx   (after GetInt(Cadence, MaxPlayingSounds))
+code = "W32(c->esi + 0xFCu, 1024u); PUSH32(c->ebx);"
+
+# Direct3D COM calls left in the renderer-map functions (docs/RENDERER_MAP.md),
+# routed to the native renderer: each address is a `call [vtable + slot]`
+# instruction, which the recompiler replaces with t3r_rc_<method>(c)
+# (src/render/flesh/calls.cpp). Found by tracing each call's pushed COM
+# object back to the device global (or D3DDrv's copy of it) or to a resource
+# handle, then checked against the probe's call sites. Device methods first,
+# then IUnknown and the buffer, texture and surface methods.
+[render_calls]
+BeginScene = [
+  0x109252AD, 0x10C8356B,
+]
+Clear = [
+  0x109248C4, 0x1092493C, 0x10924995,
+]
+CreateIndexBuffer = [
+  0x10941361,
+]
+DrawIndexedPrimitive = [
+  0x10941537,
+]
+DrawPrimitive = [
+  0x10941564,
+]
+DrawPrimitiveUP = [
+  0x1092DEC0, 0x1092E05B, 0x1092E262, 0x1092E3BB, 0x1092E4F0, 0x1092E631,
+  0x1094D908,
+]
+EndScene = [
+  0x10924FA2, 0x10C83584, 0x10C83799,
+]
+GetTransform = [
+  0x109FD2B9, 0x109FD2CE, 0x109FD2E3,
+]
+GetViewport = [
+  0x10925313, 0x10927126, 0x109F4B46,
+]
+Present = [
+  0x10924FB8, 0x10C837DB, 0x10C83828,
+]
+SetPixelShaderConstant = [
+  0x1092E246, 0x1092E6E6,
+]
+SetRenderState = [
+  0x10924428, 0x10924825, 0x10924893, 0x10924907, 0x10924964, 0x10924E9D,
+  0x10924EAF, 0x10924EC1, 0x10924ED3, 0x10924EE5, 0x10924EF7, 0x10924F09,
+  0x10924F1B, 0x10924F2D, 0x10924F3F, 0x10924F51, 0x10924F66, 0x10924F78,
+  0x10924F8D, 0x10925375, 0x10925623, 0x10925635, 0x10925647, 0x1092565C,
+  0x1092566E, 0x10925680, 0x10925692, 0x109256A4, 0x1092584A, 0x1092585C,
+  0x1092DE15, 0x1092DE29, 0x1092DE3A, 0x1092DE4B, 0x1092DE5C, 0x1092DE6D,
+  0x1092E52F, 0x1092E541, 0x1092E553, 0x1092FA03, 0x1092FA5B, 0x1092FEC4,
+  0x1092FED6, 0x1092FEE8, 0x10930396, 0x109314A0, 0x10931590, 0x10931665,
+  0x1093167A, 0x1093168C, 0x1093169E, 0x10931E4F, 0x10931E61, 0x10931E78,
+  0x1093217C, 0x1093218E, 0x109321A0, 0x109321DF, 0x109321F1, 0x10935288,
+  0x1093529A, 0x109352AC, 0x109352BE, 0x10935384, 0x10935A0F, 0x10935A21,
+  0x10935A33, 0x10935A92, 0x10935AA7, 0x10935D1F, 0x10935D31, 0x10935D43,
+  0x10935D55, 0x10935E03, 0x10935E15, 0x10935E27, 0x10935E39, 0x10935EA0,
+  0x10935EB2, 0x10935EC4, 0x10935ED6, 0x10935EE8, 0x1093610C, 0x1093611E,
+  0x10936130, 0x10936142, 0x10936154, 0x1094D140, 0x1094D152, 0x1094D164,
+  0x1094D176, 0x1094D1DB, 0x1094D1ED, 0x1094D1FF, 0x1094D211, 0x1094D226,
+  0x1094D285, 0x1094D297, 0x1094D2B2, 0x1094D2C4, 0x1094D32E, 0x1094D340,
+  0x1094D354, 0x1094D366, 0x1094D381, 0x1094D3A0, 0x1094D3B2, 0x1094D3C7,
+  0x1094D3D9, 0x1094D3EB, 0x1094D3FD, 0x1094D40F, 0x1094D935, 0x109FD940,
+  0x109FD94E, 0x10C90F94, 0x10C90FC3, 0x10C90FDF, 0x10C91041, 0x10C91060,
+  0x10C91083,
+]
+SetRenderTarget = [
+  0x10924417, 0x10924815, 0x10924866, 0x10924875, 0x10924883, 0x109248F7,
+  0x10924954, 0x1092DD14, 0x1092DF88, 0x1092E09D, 0x1092E2CF, 0x1092E409,
+]
+SetTexture = [
+  0x109241FF, 0x1092DFB2, 0x1092DFD5, 0x1092DFFB, 0x1092E01E, 0x1092E15C,
+  0x1092E37D, 0x1092E4B6, 0x1092E5FB, 0x109402EF, 0x10940314, 0x1094033D,
+  0x109408A8, 0x109414CF,
+]
+SetTextureStageState = [
+  0x109256C7, 0x109256DB, 0x109256EF, 0x10925703, 0x10925717, 0x1092572B,
+  0x1092573F, 0x109316C1, 0x109316D5, 0x109316E9, 0x109316FD, 0x10931711,
+  0x10931725, 0x10931739, 0x1093174D, 0x10940362, 0x10940385, 0x109408C0,
+  0x109408D3, 0x109408E6, 0x109408F9, 0x1094090C, 0x1094091F, 0x1094D23A,
+  0x1094D24E,
+]
+SetTransform = [
+  0x1091E8E5, 0x1091E8FD, 0x1091E9C6, 0x1091EAF9, 0x1091ED63, 0x1093033D,
+  0x1093035C, 0x1093037B, 0x10931614, 0x10931636, 0x10931C3B, 0x10931C5A,
+  0x10931E20, 0x10931E3D, 0x1093745F, 0x10937477, 0x1093748B, 0x10949DC9,
+  0x10C91116, 0x10C91165, 0x10C911A6,
+]
+SetVertexShaderConstant = [
+  0x10937256, 0x109374D5, 0x109374F9, 0x10938EC6, 0x10949DB1, 0x10949DF0,
+]
+SetViewport = [
+  0x10917CCE, 0x10919262, 0x109248A4, 0x10924918, 0x10924975, 0x10925326,
+  0x1092534B, 0x10927177, 0x109271D8, 0x10927200, 0x10927229, 0x10936A4F,
+  0x10C8355C,
+]
+TestCooperativeLevel = [
+  0x10C834DF, 0x10C83606,
+]
+AddRef = [
+  0x109247BB, 0x10934C5C,
+]
+BufferLock = [
+  0x10934B9D, 0x10941749, 0x109417AD, 0x109B0978,
+]
+BufferUnlock = [
+  0x10934A33, 0x10941774, 0x10941828, 0x109B1866,
+]
+CreateVertexBuffer = [
+  0x10934CE2, 0x10941430,
+]
+Release = [
+  0x109248D9, 0x109249A6, 0x109249BC, 0x1092DD1E, 0x1092DF92, 0x1092E0A7,
+  0x1092E2D9, 0x1092E413, 0x1093324E, 0x1094132D, 0x109413E9, 0x1094161A,
+  0x10941632,
+]
+SurfaceGetDesc = [
+  0x10924772,
+]
+TextureGetLevelDesc = [
+  0x1092DBE1,
+]
+TextureGetSurfaceLevel = [
+  0x1092470B, 0x10924794, 0x1092DD03, 0x1092DF77, 0x1092E08C, 0x1092E2BE,
+  0x1092E3F7,
+]
+
+# SetSectionName ("SetSectionName:<map>", handler 0x10A9D020) calls 0x109E53B0
+# on the game object at 0x10F35DC4. A level's start-up script sends it from
+# the level-loaded event, which engine Init fires while it loads the URL's
+# map, before the player logs in and the object is created (0x10B249E0 via
+# 0x109E51F0). So a mission started from a URL crashed (null + 0x98). The
+# name is kept and set once the object exists (src/hle/hooks.cpp).
+[[patch]]
+address = 0x10A9D078      # mov ecx, esi  (esi = [0x10F35DC4]; the name is pushed)
+code = "if (!c->esi) { t3r_section_name_early(c); c->esp += 4u; goto L10A9D07F; } c->ecx = c->esi;"
+[[patch]]
+address = 0x10B24AAF      # add esp, 0x10  (after 0x109E51F0 created the object)
+code = "c->esp += 0x10u; t3r_section_name_replay(c);"

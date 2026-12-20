@@ -1,0 +1,10 @@
+; The native Vulkan backend as a d3d8.dll (src/host/d3d8_vulkan.cpp).
+LIBRARY d3d8
+EXPORTS
+    Direct3DCreate8
+    T3RBeginScenePart
+    T3RBeginShadowLight
+    T3REndScenePart
+    T3REndShadowLight
+    T3RHdrSupported
+    T3RSetHdr

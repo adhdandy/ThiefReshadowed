@@ -1,0 +1,7 @@
+/build/
+__pycache__/
+*.pyc
+# Third-party mod content: fetched/installed separately, not redistributed here.
+/mods/*/
+# The file Google offers for an OAuth client (launcher/google_client.py).
+client_secret*.json

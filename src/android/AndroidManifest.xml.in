@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Configured by cmake/AndroidApk.cmake. GameActivity is a
+     NativeActivity (src/android/java).
+     enableOnBackInvokedCallback="false": the back button comes to the game as
+     a key (Esc); with predictive back (Android 16+) the system would close
+     the app instead.
+     appCategory is what Android sorts by; isGame, its older form, is still
+     what some phones' game launchers look at. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="@T3R_APPLICATION_ID@"
+    android:versionCode="@T3R_APK_VERSION_CODE@"
+    android:versionName="@PROJECT_VERSION@"@T3R_APK_SPLIT_REQUIRED@>
+
+  <!-- A controller's motors (game.cpp); granted without asking. -->
+  <uses-permission android:name="android.permission.VIBRATE" />
+  <!-- Cloud saves, in the player's Google Drive (GameActivity). -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-feature android:glEsVersion="0x00030000" android:required="false" />
+
+  <application
+      android:label="ThiefReshadowed"
+      android:icon="@mipmap/ic_launcher"
+      android:appCategory="game"
+      android:allowBackup="false"
+      android:isGame="true"
+      android:hasCode="true"
+      android:extractNativeLibs="false"
+      android:debuggable="true">
+    <!-- The client cloud saves sign in as, encrypted (GoogleClient). -->
+    <meta-data android:name="org.thiefreshadowed.GOOGLE_CLIENT" android:value="@T3R_GOOGLE_CLIENT@" />
+    <activity
+        android:name="org.thiefreshadowed.GameActivity"
+        android:exported="true"
+        android:screenOrientation="sensorLandscape"
+        android:enableOnBackInvokedCallback="false"
+        android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
+      <meta-data android:name="android.app.lib_name" android:value="thiefreshadowed" />
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

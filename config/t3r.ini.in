@@ -1,0 +1,56 @@
+; ThiefReshadowed configuration. Lives next to ThiefReshadowed.exe.
+; Missing keys use the defaults shown here.
+
+[Game]
+; Thief: Deadly Shadows install folder (the one containing System\T3Main.exe).
+; T3Main.exe is read as data only; the game runs from recompiled code.
+GameDir=@T3R_GAME_DIR_NATIVE@
+; Extra command-line arguments passed to T3Main.exe.
+ExtraArgs=
+
+[Graphics]
+; The options screen's A/V page shows these settings and writes them here:
+; Display Mode (Borderless / Windowed), Resolution (CustomWidth /
+; CustomHeight), VSync, Frame Limit (MaxFPS) and the HDR rows.
+;
+; 0 = off, 1 = on, in every mode (the options screen's VSync).
+VSync=1
+; Frame cap in frames per second. 0 = unlimited (vsync, if on, still limits
+; it to the display's refresh rate).
+MaxFPS=0
+; Borderless window covering the whole monitor instead of exclusive fullscreen.
+Borderless=0
+; Window with a title bar instead of fullscreen; its inside is the resolution
+; below (0 = three quarters of the desktop). Borderless=1 takes precedence.
+Windowed=0
+; Resolution the game runs at (0 = desktop resolution).
+CustomWidth=0
+CustomHeight=0
+; HDR output (HDR10) on a display with HDR on in Windows; 0 = SDR as ever.
+HDR=0
+; HDR: the luminance of the game's full white in nits (80-500), and the
+; black level (-10 to +10; + lifts the shadows). Tune both on the options
+; screen: they show at once.
+HDRWhite=200
+HDRBlack=0
+; Horizontal field of view in degrees (60-130; 0 = the game's, 85), in first
+; and in third person (the options screen's rows). Zooming in with the bow or
+; the mechanical eye magnifies as much as ever.
+FirstPersonFOV=0
+ThirdPersonFOV=0
+
+[Input]
+; Keep the cursor inside the game window while it has focus (Windows 10+ fix).
+CaptureMouse=1
+; Avoid DPI virtualisation (fixes the cursor freezing/vanishing at large font sizes).
+DpiAware=1
+
+[Registry]
+; Values of HKLM\SOFTWARE\Ion Storm\Thief - Deadly Shadows come from
+; [RegistryValues] below, then the real key, then built-in defaults (ION_ROOT =
+; the install root). 1 = ignore the real key entirely.
+; t3r.log lists every value the game asks for.
+Portable=0
+
+[RegistryValues]
+; Name=text (REG_SZ, {GameDir} = install folder) or Name=dword:N (REG_DWORD)

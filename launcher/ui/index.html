@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ThiefReshadowed Launcher</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>ThiefReshadowed</h1>
+      <p class="sub">Thief: Deadly Shadows, statically recompiled. Built on this machine from your own copy of the game.</p>
+    </div>
+    <nav id="nav">
+      <button data-page="game"><span class="n">1</span> Game</button>
+      <button data-page="platform"><span class="n">2</span> Platform</button>
+      <button data-page="build"><span class="n">3</span> Build</button>
+      <button data-page="play"><span class="n">4</span> Play</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- 1. The game install, checked. Skipped when the saved one is still right. -->
+    <section class="page" id="page-game" hidden>
+      <div class="step">
+        <h2>Game folder</h2>
+        <p class="hint">The Thief: Deadly Shadows install (Steam or GOG, retail 1.1): the folder that contains <code>System\T3Main.exe</code>.</p>
+        <div class="row">
+          <input id="game-dir" type="text" readonly placeholder="Not chosen yet">
+          <button id="game-browse">Browse…</button>
+        </div>
+        <p class="status" id="game-status"></p>
+        <p class="meta mono" id="game-hash"></p>
+      </div>
+      <div class="row page-nav">
+        <span class="meta" id="source"></span>
+        <button id="game-next" class="primary" disabled>Continue</button>
+      </div>
+    </section>
+
+    <!-- 4. Play or Deploy, and the mods. -->
+    <section class="page" id="page-play" hidden>
+      <div class="step play-card" id="step-play">
+        <h2 id="play-title">Play</h2>
+        <div class="row play-row">
+          <button id="play" class="primary play" disabled>Play</button>
+          <button id="to-build" class="primary play" hidden>Build…</button>
+          <div class="play-info">
+            <p class="status" id="play-status">No build yet.</p>
+            <button id="open-output" class="link">Open game folder</button>
+            <button id="rebuild" class="link" hidden>Rebuild…</button>
+          </div>
+        </div>
+        <div class="devices" id="devices" hidden>
+          <div class="row">
+            <select id="device"></select>
+            <button id="deploy" class="primary" disabled>Deploy</button>
+            <button id="get-adb" class="small" hidden>Get adb</button>
+          </div>
+          <p class="notice" id="device-status"></p>
+        </div>
+        <p class="notice" id="ios-note" hidden>ThiefReshadowed.ipa is in the game folder. It is not signed for
+          a device: install it with a program that signs it with your Apple ID, such as Sideloadly or AltStore
+          (or Xcode's Devices window, for a developer account). It holds your copy of the game: keep it to your
+          own devices. Saves and settings are in the app's folder in the Files app.</p>
+        <div class="mods" id="mods">
+          <p class="notice" id="mods-notice"></p>
+          <ol id="mods-list"></ol>
+          <button id="open-mods" class="quiet small">Open Mods folder</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Platform and output folder. -->
+    <section class="page" id="page-platform" hidden>
+      <div class="step" id="step-platform">
+        <h2>Platform</h2>
+        <div id="platforms" class="platforms"></div>
+        <label class="field-label" for="output-dir">Output folder</label>
+        <div class="row">
+          <input id="output-dir" type="text" spellcheck="false">
+          <button id="output-browse">Browse…</button>
+          <button id="output-reset" class="quiet" title="Back to the default folder">Default</button>
+        </div>
+      </div>
+      <div class="row page-nav">
+        <span></span>
+        <button id="platform-next" class="primary">Continue</button>
+      </div>
+    </section>
+
+    <!-- 3. Tools, the build and its log (deploy and adb output too). -->
+    <section class="page" id="page-build" hidden>
+      <div class="step grow" id="step-build">
+        <h2 id="build-title">Build</h2>
+        <ul id="tools" class="tools"></ul>
+        <div class="row actions">
+          <button id="build" class="primary">Build</button>
+          <button id="cancel" class="quiet" hidden>Cancel</button>
+          <span class="stage" id="stage"></span>
+        </div>
+        <div class="progress" id="progress" hidden><div id="progress-bar"></div></div>
+        <pre id="log"></pre>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
