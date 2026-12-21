@@ -1,6 +1,6 @@
 //! ThiefReshadowed launcher: pick the game folder (checked against the T3Main.exe the
 //! recompiler is written for), pick a platform, let it fetch the build tools and
-//! run build.py, then play. See docs/LAUNCHER.md.
+//! run build.py, then play.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

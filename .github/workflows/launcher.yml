@@ -1,0 +1,98 @@
+# Builds the three launcher packages when main is updated (or by hand: Actions,
+# Launcher, Run workflow). They are the run's artifacts, at the bottom of its page.
+#
+# Each package is made on its own system by launcher/package.py. Only the launcher
+# is built here, never the game: that needs the player's own copy.
+#
+# Optional repository secret GOOGLE_CLIENT_ENC: the text of launcher/google_client.enc
+# (launcher/google_client.py), which git ignores. Without it, Android apps built by
+# the Windows launcher have no cloud saves.
+name: Launcher
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces a build still running.
+concurrency:
+  group: launcher-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-2022
+            package: T3RLauncher-*-windows-x64.zip
+          # The oldest Ubuntu there is: an AppImage runs only on systems as new as
+          # the one it was made on.
+          - name: Linux
+            os: ubuntu-22.04
+            package: T3RLauncher-*-linux-x64.AppImage
+          - name: macOS
+            os: macos-15
+            package: T3RLauncher-*-macos-arm64.zip
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      APPIMAGE_EXTRACT_AND_RUN: 1  # the runners have no FUSE
+
+    steps:
+      # The Windows runner would turn the packaged sources' line endings into CRLF.
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+
+      - name: Install Tauri's libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl file pkg-config patchelf xdg-utils desktop-file-utils \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev
+
+      # Rust's build output, and the Tauri command line package.py installs.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            launcher/target
+            build/launcher-package/tools
+          key: launcher-${{ matrix.os }}-${{ hashFiles('launcher/Cargo.lock', 'launcher/package.py') }}
+          restore-keys: launcher-${{ matrix.os }}-
+
+      - name: Add the cloud saves' Google client
+        if: runner.os == 'Windows'
+        env:
+          GOOGLE_CLIENT_ENC: ${{ secrets.GOOGLE_CLIENT_ENC }}
+        run: |
+          if [ -n "$GOOGLE_CLIENT_ENC" ]; then
+            printf '%s\n' "$GOOGLE_CLIENT_ENC" > launcher/google_client.enc
+          else
+            echo "::warning::No GOOGLE_CLIENT_ENC secret: Android apps built by this launcher will have no cloud saves."
+          fi
+
+      - name: Test
+        run: cargo test --release --locked --manifest-path launcher/Cargo.toml
+
+      - name: Package
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} launcher/package.py
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: build/launcher-package/${{ matrix.package }}
+          archive: false  # already a zip or an AppImage
+          if-no-files-found: error

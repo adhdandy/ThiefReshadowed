@@ -19,7 +19,7 @@ launcher on the player's machine; the package holds none of them.
 Needs Rust (rustup: cargo on PATH or in ~/.cargo/bin) and git. Linux and macOS
 also use the Tauri command line, installed into build/launcher-package/tools
 the first time. On Linux it needs Tauri's libraries (libwebkit2gtk-4.1-dev and
-the others in docs/LAUNCHER.md), and an AppImage runs only on systems as new as
+the others in .github/workflows/launcher.yml), and an AppImage runs only on systems as new as
 the one it was made on: use an old one, such as Ubuntu 22.04.
 
 Examples:
@@ -59,8 +59,6 @@ Mods: copy mod folders into ThiefReshadowed\\Mods.
 
 No game code or data is included: the build runs on your own copy of the game.
 Don't share the ThiefReshadowed folder or the build output.
-
-Documentation: source\\docs\\LAUNCHER.md
 """
 
 

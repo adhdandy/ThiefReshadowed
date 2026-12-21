@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub const EXPECTED_TIMESTAMP: u32 = 0x40C8A4DA;
 
 /// SHA-256 of the known T3Main.exe files of that build. A copy with the right
-/// timestamp but another hash is let through with a warning (see docs/LAUNCHER.md).
+/// timestamp but another hash is let through with a warning.
 pub const KNOWN_SHA256: &[(&str, &str)] = &[(
     "09e0be902062c53cbb1736cffa1bd3ec883bd5e864f8e7f3f99bc0d06f6ad0f8",
     "Steam retail 1.1",
