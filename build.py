@@ -76,10 +76,25 @@ def find_cmake():
     return cmake
 
 
+def find_vswhere():
+    rel = Path("Microsoft Visual Studio/Installer/vswhere.exe")
+    roots = [Path(os.environ[k]) for k in ("ProgramFiles(x86)", "ProgramFiles") if os.environ.get(k)]
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
+        mask = k.GetLogicalDrives()
+        for i in range(26):
+            if mask & (1 << i):
+                drive = Path(f"{chr(65 + i)}:/")
+                if k.GetDriveTypeW(str(drive)) == 3:  # DRIVE_FIXED
+                    roots += [drive / "Program Files (x86)", drive / "Program Files"]
+    return next((p for r in roots if (p := r / rel).is_file()), None)
+
+
 def find_visual_studio():
-    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
-        "Microsoft Visual Studio/Installer/vswhere.exe"
-    if not vswhere.exists():
+    vswhere = find_vswhere()
+    if not vswhere:
         sys.exit("Visual Studio was not found (no vswhere.exe).")
     vs = subprocess.run([str(vswhere), "-latest", "-prerelease", "-products", "*", "-requires",
                          "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],

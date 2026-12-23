@@ -338,26 +338,92 @@ fn simple_status(id: &'static str, name: &'static str, found: Option<String>, wh
 
 // --- Visual Studio -------------------------------------------------------------------
 
-fn vswhere() -> PathBuf {
-    let pf = std::env::var_os("ProgramFiles(x86)").unwrap_or_else(|| OsString::from(r"C:\Program Files (x86)"));
-    PathBuf::from(pf).join(r"Microsoft Visual Studio\Installer\vswhere.exe")
+/// Visual Studio's installer can be on another drive than Windows, so look
+/// beside the standard Program Files folders on every fixed drive too.
+fn vswhere() -> Option<PathBuf> {
+    let rel = Path::new(r"Microsoft Visual Studio\Installer\vswhere.exe");
+    let mut roots: Vec<PathBuf> = ["ProgramFiles(x86)", "ProgramFiles"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect();
+    #[cfg(windows)]
+    for drive in fixed_drives() {
+        roots.push(drive.join(r"Program Files (x86)"));
+        roots.push(drive.join("Program Files"));
+    }
+    roots.into_iter().map(|r| r.join(rel)).find(|p| p.is_file())
 }
 
-pub fn visual_studio() -> Option<String> {
+#[cfg(windows)]
+fn fixed_drives() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDriveStringsW(nBufferLength: u32, lpBuffer: *mut u16) -> u32;
+        fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
+    }
+    const DRIVE_FIXED: u32 = 3;
+    let mut buf = vec![0u16; 256];
+    let len = unsafe { GetLogicalDriveStringsW(buf.len() as u32, buf.as_mut_ptr()) };
+    if len == 0 || len as usize >= buf.len() {
+        return Vec::new();
+    }
+    buf[..len as usize]
+        .split(|c| *c == 0)
+        .filter(|s| !s.is_empty() && unsafe { GetDriveTypeW(s.as_ptr()) } == DRIVE_FIXED)
+        .map(|s| PathBuf::from(OsString::from_wide(s)))
+        .collect()
+}
+
+fn visual_studio_with(components: &[&str]) -> Option<String> {
     if !cfg!(windows) {
         return None;
     }
     let mut args = vec!["-latest", "-prerelease", "-products", "*", "-property", "installationPath", "-requires"];
-    args.extend(VS_COMPONENTS);
-    let out = output(&vswhere(), &args)?;
+    args.extend(components);
+    let out = output(&vswhere()?, &args)?;
     let path = out.lines().next()?.trim().to_string();
     (!path.is_empty()).then_some(path)
 }
 
-/// Downloads Microsoft's Build Tools bootstrapper and installs the C++ tools
-/// and clang-cl (Windows asks for elevation). Waits until it is done.
+pub fn visual_studio() -> Option<String> {
+    visual_studio_with(VS_COMPONENTS)
+}
+
+/// Adds the components to an existing Visual Studio installation when there
+/// is one (Windows asks for elevation), otherwise downloads Microsoft's Build
+/// Tools bootstrapper and installs it. Waits until it is done.
 pub fn install_visual_studio(source: &Path, log: Log, cancel: &AtomicBool) -> Result<(), String> {
     let root = toolchain_dir(source);
+    if let Some(vs) = visual_studio_with(&VS_COMPONENTS[..1]) {
+        let setup = vswhere()
+            .and_then(|v| v.parent().map(|d| d.join("setup.exe")))
+            .filter(|p| p.is_file());
+        if let Some(setup) = setup {
+            log(&format!("Adding the C++ and clang-cl components to Visual Studio at {vs}"));
+            let temp = root.join("vs-temp");
+            std::fs::create_dir_all(&temp).map_err(|e| format!("{}: {e}", temp.display()))?;
+            let mut cmd = Command::new(&setup);
+            cmd.args(["modify", "--installPath", &vs, "--quiet", "--norestart"]);
+            for c in VS_COMPONENTS {
+                cmd.args(["--add", c]);
+            }
+            cmd.args(["--path", &format!("cache={}", root.join("vs-cache").display())]);
+            cmd.env("TEMP", &temp).env("TMP", &temp);
+            let status = cmd.status().map_err(|e| format!("Could not start the Visual Studio installer: {e}"))?;
+            // 3010: installed, restart recommended.
+            match status.code() {
+                Some(0) | Some(3010) => {
+                    return match visual_studio() {
+                        Some(_) => Ok(()),
+                        None => Err("The Visual Studio installer finished, but clang-cl was not found.".into()),
+                    };
+                }
+                c => return Err(format!("The Visual Studio installer exited with {c:?}")),
+            }
+        }
+    }
     let exe = root.join("vs_BuildTools.exe");
     download(VS_BOOTSTRAPPER, None, &exe, log, cancel)?;
     log("Starting the Visual Studio Build Tools installer (Windows will ask for permission)");
